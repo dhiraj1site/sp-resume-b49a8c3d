@@ -60,11 +60,12 @@ body { background: #e9ecf0; }
 </style></head><body>
 <div id="bar"><b>Resume editor</b>
 <button class="primary" id="pdf">Download PDF</button>
+<button class="primary" id="sync">Sync</button>
 <button id="backup">Save backup file</button>
 <button id="restore">Load backup file</button>
 <button id="reset">Reset to original</button>
 <span id="status">Click any text to edit</span></div>
-<div id="hint">Click any text to edit it. Press Enter inside a bullet list for a new point. Hover an item for the red × to remove it, or use "+ Add". Edits save automatically in this browser. For the PDF, choose "Save as PDF" and turn off "Headers and footers".</div>
+<div id="hint">Click any text to edit it. Press Enter inside a bullet list for a new point. Hover an item for the red × to remove it, or use "+ Add". Edits save automatically in this browser. Press Sync to send them to every device; opening the page elsewhere loads the latest synced version. For the PDF, choose "Save as PDF" and turn off "Headers and footers".</div>
 <input type="file" id="file" accept=".html,text/html" hidden>
 <button id="del" type="button" title="Remove this item" aria-label="Remove this item">×</button>
 <table id="pg"><thead><tr><td class="sp t"></td></tr></thead><tfoot><tr><td class="sp b"></td></tr></tfoot><tbody><tr><td>
@@ -185,7 +186,7 @@ function addButtons(){
   groups.forEach(items=>{const last=items[items.length-1]; const b=document.createElement('button'); b.type='button'; b.className='add'; b.contentEditable='false';
     b.textContent=last.classList.contains('job')?'+ Add position':'+ Add'; b.onclick=()=>{const n=last.cloneNode(true); last.after(n); addButtons(); save(); n.scrollIntoView({block:'center'});}; last.after(b);});
 }
-let t; function save(){clearTimeout(t); statusEl.textContent='Saving…'; t=setTimeout(()=>{try{localStorage.setItem(KEY,clean()); statusEl.textContent='Saved on this device '+new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});}catch(e){statusEl.textContent='Could not save in this browser';}},400);}
+let t; function save(){clearTimeout(t); try{localStorage.setItem(KEY+'-dirty','1');}catch(e){} statusEl.textContent='Saving…'; t=setTimeout(()=>{try{localStorage.setItem(KEY,clean()); statusEl.textContent='Saved on this device '+new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});}catch(e){statusEl.textContent='Could not save in this browser';}},400);}
 try{const s=localStorage.getItem(KEY); if(s){sheet.innerHTML=s; statusEl.textContent='Loaded your saved version';}}catch(e){}
 addButtons();
 sheet.addEventListener('input',save);
@@ -195,9 +196,33 @@ sheet.addEventListener('mouseover',e=>{const it=e.target.closest('[data-item]');
 document.addEventListener('scroll',()=>{del.style.display='none';},true);
 del.onclick=()=>{if(!cur)return; const sib=[...cur.parentElement.children].filter(c=>c.hasAttribute('data-item')); if(sib.length<2){statusEl.textContent='Keep at least one; edit its text instead'; return;} cur.remove(); cur=null; del.style.display='none'; addButtons(); save();};
 document.getElementById('pdf').onclick=()=>{del.style.display='none'; window.print();};
-document.getElementById('reset').onclick=()=>{const b=document.getElementById('reset'); if(b.dataset.sure){sheet.innerHTML=original; try{localStorage.removeItem(KEY);}catch(e){} addButtons(); statusEl.textContent='Back to the original'; delete b.dataset.sure; b.textContent='Reset to original';} else {b.dataset.sure=1; b.textContent='Click again to discard edits'; setTimeout(()=>{delete b.dataset.sure; b.textContent='Reset to original';},4000);}};
+document.getElementById('reset').onclick=()=>{const b=document.getElementById('reset'); if(b.dataset.sure){sheet.innerHTML=original; try{localStorage.removeItem(KEY); localStorage.setItem(KEY+'-dirty','1');}catch(e){} addButtons(); statusEl.textContent='Back to the original'; delete b.dataset.sure; b.textContent='Reset to original';} else {b.dataset.sure=1; b.textContent='Click again to discard edits'; setTimeout(()=>{delete b.dataset.sure; b.textContent='Reset to original';},4000);}};
 document.getElementById('backup').onclick=()=>{const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([clean()],{type:'text/html'})); a.download='Spandana_Paudel_Resume_backup.html'; a.click();};
 document.getElementById('restore').onclick=()=>document.getElementById('file').click();
 document.getElementById('file').onchange=e=>{const f=e.target.files[0]; if(!f)return; f.text().then(x=>{const d=new DOMParser().parseFromString(x,'text/html'); d.querySelectorAll('script,iframe,object,embed,link,style').forEach(n=>n.remove()); d.querySelectorAll('*').forEach(n=>[...n.attributes].forEach(a=>{if(/^on/i.test(a.name)||/^\s*javascript:/i.test(a.value))n.removeAttribute(a.name);})); sheet.innerHTML=d.body.innerHTML; addButtons(); save();});};
+
+const CLOUD='https://textdb.dev/api/data/sp-912436cc0d8be51a7abf051d', syncBtn=document.getElementById('sync');
+const enc=o=>btoa(unescape(encodeURIComponent(JSON.stringify(o)))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+const dec=x=>{x=x.trim().replace(/=+$/,''); if(!x)return null; try{return JSON.parse(decodeURIComponent(escape(atob(x.replace(/-/g,'+').replace(/_/g,'/')))));}catch(e){return null;}};
+const ls=(k,v)=>{try{if(v===undefined)return localStorage.getItem(KEY+k); if(v===null)localStorage.removeItem(KEY+k); else localStorage.setItem(KEY+k,v);}catch(e){} return null;};
+function sanitize(x){const d=new DOMParser().parseFromString(x,'text/html'); d.querySelectorAll('script,iframe,object,embed,link,style').forEach(n=>n.remove()); d.querySelectorAll('*').forEach(n=>[...n.attributes].forEach(a=>{if(/^on/i.test(a.name)||/^\s*javascript:/i.test(a.value))n.removeAttribute(a.name);})); return d.body.innerHTML;}
+async function pull(){const r=await fetch(CLOUD,{cache:'no-store'}); if(!r.ok)throw 0; return dec(await r.text());}
+async function push(){const o={ts:Date.now(),html:clean()}; const r=await fetch(CLOUD,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:enc(o)}); if(!r.ok)throw 0; ls('-ts',String(o.ts)); ls('-dirty',null); return o;}
+function apply(c){clearTimeout(t); sheet.innerHTML=sanitize(c.html); addButtons(); try{localStorage.setItem(KEY,clean());}catch(e){} ls('-ts',String(c.ts)); ls('-dirty',null);}
+const when=ts=>new Date(ts).toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
+async function sync(manual){
+  syncBtn.disabled=true; if(manual)statusEl.textContent='Syncing…';
+  try{
+    const c=await pull(), mine=+(ls('-ts')||0), dirty=!!ls('-dirty')||(!mine&&!!ls('')), newer=c&&c.html&&c.ts>mine;
+    if(newer&&dirty){ if(!manual){statusEl.textContent='Another device saved a newer version. Press Sync to choose.';}
+      else if(confirm('Another device saved a newer version ('+when(c.ts)+').\n\nOK = keep the version on THIS screen and replace the other.\nCancel = load the other version and discard the edits on this screen.')){await push(); statusEl.textContent='Synced. Every device now gets this version.';}
+      else {apply(c); statusEl.textContent='Loaded the version saved '+when(c.ts);} }
+    else if(newer){apply(c); statusEl.textContent='Loaded the latest synced version ('+when(c.ts)+')';}
+    else if(manual){ if(dirty||!c||!c.html){await push(); statusEl.textContent='Synced. Every device now gets this version.';} else statusEl.textContent='Already in sync';}
+  }catch(e){ if(manual)statusEl.textContent='Sync failed. Check the internet connection and try again.'; }
+  syncBtn.disabled=false;
+}
+syncBtn.onclick=()=>{clearTimeout(t); try{localStorage.setItem(KEY,clean());}catch(e){} sync(true);};
+sync(false);
 </script>
 </body></html>
